@@ -19,16 +19,24 @@ pipeline {
         sh 'cd ultimate-cicd-pipeline && mvn clean package'
       }
     }
-    stage('Static Code Analysis') {
-      environment {
-        SONAR_URL = "http://52.66.247.249:9000"
-      }
-      steps {
-        withCredentials([string(credentialsId: 'sonarqube', variable: 'SONAR_AUTH_TOKEN')]) {
-          sh 'cd java-maven-sonar-argocd-helm-k8s/spring-boot-app && mvn sonar:sonar -Dsonar.login=$SONAR_AUTH_TOKEN -Dsonar.host.url=${SONAR_URL}'
-        }
+  stage('Static Code Analysis') {
+   environment {
+    SONAR_URL = 'https://sonarcloud.io'
+  }
+   steps {
+    withCredentials([string(credentialsId: 'sonarqube', variable: '4c50d9adb402c8153f4025297651ae6a7abe3ba0')]) {
+      dir('ultimate-cicd-pipeline') {
+        sh '''
+          mvn sonar:sonar \
+            -Dsonar.host.url="$https://sonarcloud.io" \
+            -Dsonar.organization="nehazareen" \
+            -Dsonar.projectKey="nehazareen_java-app" \
+            -Dsonar.token="$4c50d9adb402c8153f4025297651ae6a7abe3ba0"
+        '''
       }
     }
+  }
+}
     stage('Build and Push Docker Image') {
       environment {
         DOCKER_IMAGE = "abhishekf5/ultimate-cicd:${BUILD_NUMBER}"
