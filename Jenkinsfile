@@ -2,75 +2,92 @@ pipeline {
   agent {
     docker {
       image 'java-app:v1'
-      args '--user root -v /var/run/docker.sock:/var/run/docker.sock' // mount Docker socket to access the host's Docker daemon
+      args '--user root -v /var/run/docker.sock:/var/run/docker.sock'
     }
+  }
+  environment {
+    DOCKER_IMAGE = "nehazareen/java-app:${BUILD_NUMBER}"
   }
   stages {
     stage('Checkout') {
       steps {
-        sh 'echo passed'
-        //git branch: 'main', url: 'https://github.com/nehazareen/java-app.git'
+        checkout scm
+        script {
+          env.SKIP_CI = sh(
+            script: "git log -1 --pretty=%s",
+            returnStdout: true
+          ).trim().startsWith('[skip ci]') ? 'true' : 'false'
+        }
       }
     }
     stage('Build and Test') {
+      when {
+        expression { env.SKIP_CI != 'true' }
+      }
       steps {
-        sh 'ls -ltr'
-        // build the project and create a JAR file
-        sh 'cd ultimate-cicd-pipeline && mvn clean package'
+        sh 'mvn -B clean verify'
       }
     }
-  stage('Static Code Analysis') {
-   environment {
-    SONAR_URL = 'https://sonarcloud.io'
-  }
-   steps {
-    withCredentials([string(credentialsId: 'sonarqube', variable: '4c50d9adb402c8153f4025297651ae6a7abe3ba0')]) {
-      dir('ultimate-cicd-pipeline') {
-        sh '''
-          mvn sonar:sonar \
-            -Dsonar.host.url="$https://sonarcloud.io" \
-            -Dsonar.organization="nehazareen" \
-            -Dsonar.projectKey="nehazareen_java-app" \
-            -Dsonar.token="$4c50d9adb402c8153f4025297651ae6a7abe3ba0"
-        '''
+    stage('Static Code Analysis') {
+      when {
+        expression { env.SKIP_CI != 'true' }
+      }
+      steps {
+        withCredentials([string(credentialsId: 'sonarcloud-token', variable: 'SONAR_TOKEN')]) {
+          sh '''
+            mvn sonar:sonar \
+              -Dsonar.host.url=https://sonarcloud.io \
+              -Dsonar.organization=nehazareen \
+              -Dsonar.projectKey=nehazareen_java-app \
+              -Dsonar.token="$SONAR_TOKEN"
+          '''
+        }
       }
     }
-  }
-}
     stage('Build and Push Docker Image') {
-      environment {
-        DOCKER_IMAGE = "java-app/ultimate-cicd:${BUILD_NUMBER}"
-        // DOCKERFILE_LOCATION = "/home/neha/ultimate-cicd-pipeline/Dockerfile"
-        REGISTRY_CREDENTIALS = credentials('dockerhub-login')
+      when {
+        expression { env.SKIP_CI != 'true' }
       }
       steps {
         script {
-            sh 'cd java-maven-sonar-argocd-helm-k8s/spring-boot-app && docker build -t ${DOCKER_IMAGE} .'
-            def dockerImage = docker.image("${DOCKER_IMAGE}")
-            docker.withRegistry('https://index.docker.io/v1/', "dockerhub-login") {
-                dockerImage.push()
-            }
+          def dockerImage = docker.build(env.DOCKER_IMAGE)
+          docker.withRegistry('https://index.docker.io/v1/', 'dockerhub-login') {
+            dockerImage.push()
+          }
         }
       }
     }
     stage('Update Deployment File') {
-        environment {
-            GIT_REPO_NAME = "https://github.com/nehazareen/java-app.git"
-            GIT_USER_NAME = "nehazareen"
+      when {
+        expression { env.SKIP_CI != 'true' }
+      }
+      steps {
+        withCredentials([string(credentialsId: 'github', variable: 'GITHUB_TOKEN')]) {
+          sh '''
+            set -e
+            git config user.email "nehazareen123@gmail.com"
+            git config user.name "nehazareen"
+            sed -i "s|^[[:space:]]*image:.*|          image: ${DOCKER_IMAGE}|" argocd/manifests/deployment.yml
+            git add argocd/manifests/deployment.yml
+
+            if ! git diff --cached --quiet; then
+              git commit -m "[skip ci] Update deployment image to ${DOCKER_IMAGE}"
+
+              askpass=$(mktemp)
+              trap 'rm -f "$askpass"' EXIT
+              cat > "$askpass" <<'EOF'
+#!/bin/sh
+case "$1" in
+  *Username*) printf '%s\n' 'x-access-token' ;;
+  *) printf '%s\n' "$GITHUB_TOKEN" ;;
+esac
+EOF
+              chmod 700 "$askpass"
+              GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
+            fi
+          '''
         }
-        steps {
-            withCredentials([string(credentialsId: 'github', variable: 'GITHUB_TOKEN')]) {
-                sh '''
-                    git config user.email "nehazareen123@gmail.com"
-                    git config user.name "nehazareen"
-                    BUILD_NUMBER=${BUILD_NUMBER}
-                    sed -i "s/replaceImageTag/${BUILD_NUMBER}/g" java-maven-sonar-argocd-helm-k8s/spring-boot-app-manifests/deployment.yml
-                    git add java-maven-sonar-argocd-helm-k8s/spring-boot-app-manifests/deployment.yml
-                    git commit -m "Update deployment image to version ${BUILD_NUMBER}"
-                    git push https://${GITHUB_TOKEN}@github.com/${GIT_USER_NAME}/${GIT_REPO_NAME} HEAD:main
-                '''
-            }
-        }
+      }
     }
   }
 }
