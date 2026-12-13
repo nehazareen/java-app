@@ -39,15 +39,15 @@ pipeline {
 }
     stage('Build and Push Docker Image') {
       environment {
-        DOCKER_IMAGE = "abhishekf5/ultimate-cicd:${BUILD_NUMBER}"
-        // DOCKERFILE_LOCATION = "java-maven-sonar-argocd-helm-k8s/spring-boot-app/Dockerfile"
-        REGISTRY_CREDENTIALS = credentials('docker-cred')
+        DOCKER_IMAGE = "java-app/ultimate-cicd:${BUILD_NUMBER}"
+        // DOCKERFILE_LOCATION = "/home/neha/ultimate-cicd-pipeline/Dockerfile"
+        REGISTRY_CREDENTIALS = credentials('dockerhub-login')
       }
       steps {
         script {
             sh 'cd java-maven-sonar-argocd-helm-k8s/spring-boot-app && docker build -t ${DOCKER_IMAGE} .'
             def dockerImage = docker.image("${DOCKER_IMAGE}")
-            docker.withRegistry('https://index.docker.io/v1/', "docker-cred") {
+            docker.withRegistry('https://index.docker.io/v1/', "dockerhub-login") {
                 dockerImage.push()
             }
         }
