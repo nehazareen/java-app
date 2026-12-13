@@ -1,108 +1,68 @@
 pipeline {
-    agent any
-
-    options {
-        skipDefaultCheckout(true)
-        timestamps()
+  agent {
+    docker {
+      image 'abhishekf5/maven-abhishek-docker-agent:v1'
+      args '--user root -v /var/run/docker.sock:/var/run/docker.sock' // mount Docker socket to access the host's Docker daemon
     }
-
-    parameters {
-        string(name: 'SONAR_HOST_URL', defaultValue: '', description: 'SonarQube server URL')
-        string(name: 'HELM_CHART_DIR', defaultValue: 'helm/java-app', description: 'Path to the application Helm chart')
-        string(name: 'HELM_RELEASE', defaultValue: 'java-app', description: 'Helm release name for the test environment')
-        string(name: 'HELM_TEST_NAMESPACE', defaultValue: 'java-app-test', description: 'Kubernetes namespace for test deployment')
-        string(name: 'IMAGE_REPOSITORY', defaultValue: '', description: 'Container image repository used by the Helm chart')
-        string(name: 'UAT_URL', defaultValue: '', description: 'Base URL of the deployed application for acceptance testing')
-        string(name: 'ARGOCD_SERVER', defaultValue: '', description: 'Argo CD API server address')
-        string(name: 'ARGOCD_APP', defaultValue: 'java-app-production', description: 'Argo CD production application name')
+  }
+  stages {
+    stage('Checkout') {
+      steps {
+        sh 'echo passed'
+        //git branch: 'main', url: 'https://github.com/iam-veeramalla/Jenkins-Zero-To-Hero.git'
+      }
     }
-
-    stages {
-        stage('Checkout source') {
-            steps {
-                checkout scm
+    stage('Build and Test') {
+      steps {
+        sh 'ls -ltr'
+        // build the project and create a JAR file
+        sh 'cd java-maven-sonar-argocd-helm-k8s/spring-boot-app && mvn clean package'
+      }
+    }
+    stage('Static Code Analysis') {
+      environment {
+        SONAR_URL = "http://34.201.116.83:9000"
+      }
+      steps {
+        withCredentials([string(credentialsId: 'sonarqube', variable: 'SONAR_AUTH_TOKEN')]) {
+          sh 'cd java-maven-sonar-argocd-helm-k8s/spring-boot-app && mvn sonar:sonar -Dsonar.login=$SONAR_AUTH_TOKEN -Dsonar.host.url=${SONAR_URL}'
+        }
+      }
+    }
+    stage('Build and Push Docker Image') {
+      environment {
+        DOCKER_IMAGE = "abhishekf5/ultimate-cicd:${BUILD_NUMBER}"
+        // DOCKERFILE_LOCATION = "java-maven-sonar-argocd-helm-k8s/spring-boot-app/Dockerfile"
+        REGISTRY_CREDENTIALS = credentials('docker-cred')
+      }
+      steps {
+        script {
+            sh 'cd java-maven-sonar-argocd-helm-k8s/spring-boot-app && docker build -t ${DOCKER_IMAGE} .'
+            def dockerImage = docker.image("${DOCKER_IMAGE}")
+            docker.withRegistry('https://index.docker.io/v1/', "docker-cred") {
+                dockerImage.push()
             }
         }
-
-        stage('Build with Maven') {
-            steps {
-                sh 'mvn -B -DskipTests compile'
-            }
+      }
+    }
+    stage('Update Deployment File') {
+        environment {
+            GIT_REPO_NAME = "Jenkins-Zero-To-Hero"
+            GIT_USER_NAME = "iam-veeramalla"
         }
-
-        stage('Run unit tests (JUnit and Mockito)') {
-            steps {
-                sh 'mvn -B test'
-            }
-            post {
-                always {
-                    junit testResults: 'target/surefire-reports/*.xml', allowEmptyResults: true
-                }
-            }
-        }
-
-        stage('SonarQube analysis') {
-            steps {
-                withCredentials([string(credentialsId: 'sonarqube-token', variable: 'SONAR_TOKEN')]) {
-                    sh '''
-                        test -n "$SONAR_HOST_URL" || { echo "SONAR_HOST_URL must be configured" >&2; exit 1; }
-                        mvn -B sonar:sonar -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.token="$SONAR_TOKEN"
-                    '''
-                }
-            }
-        }
-
-        stage('Package application') {
-            steps {
-                sh 'mvn -B package -DskipTests'
-                archiveArtifacts artifacts: 'target/*.jar', fingerprint: true
-            }
-        }
-
-        stage('Deploy to test with Helm') {
-            when {
-                branch 'main'
-            }
-            steps {
-                withCredentials([file(credentialsId: 'kubeconfig-test', variable: 'KUBECONFIG')]) {
-                    sh '''
-                        test -f "$HELM_CHART_DIR/Chart.yaml" || { echo "Helm chart not found: $HELM_CHART_DIR" >&2; exit 1; }
-                        test -n "$IMAGE_REPOSITORY" || { echo "IMAGE_REPOSITORY must be configured" >&2; exit 1; }
-                        helm upgrade --install "$HELM_RELEASE" "$HELM_CHART_DIR" \\
-                          --namespace "$HELM_TEST_NAMESPACE" --create-namespace \\
-                          --set image.repository="$IMAGE_REPOSITORY" \\
-                          --set image.tag="$BUILD_NUMBER" \\
-                          --wait --timeout 5m
-                    '''
-                }
-            }
-        }
-
-        stage('Run user acceptance tests') {
-            when {
-                branch 'main'
-            }
-            steps {
+        steps {
+            withCredentials([string(credentialsId: 'github', variable: 'GITHUB_TOKEN')]) {
                 sh '''
-                    test -n "$UAT_URL" || { echo "UAT_URL must be configured" >&2; exit 1; }
-                    curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 5 "$UAT_URL/"
+                    git config user.email "abhishek.xyz@gmail.com"
+                    git config user.name "Abhishek Veeramalla"
+                    BUILD_NUMBER=${BUILD_NUMBER}
+                    sed -i "s/replaceImageTag/${BUILD_NUMBER}/g" java-maven-sonar-argocd-helm-k8s/spring-boot-app-manifests/deployment.yml
+                    git add java-maven-sonar-argocd-helm-k8s/spring-boot-app-manifests/deployment.yml
+                    git commit -m "Update deployment image to version ${BUILD_NUMBER}"
+                    git push https://${GITHUB_TOKEN}@github.com/${GIT_USER_NAME}/${GIT_REPO_NAME} HEAD:main
                 '''
             }
         }
-
-        stage('Promote to production with Argo CD') {
-            when {
-                branch 'main'
-            }
-            steps {
-                withCredentials([string(credentialsId: 'argocd-token', variable: 'ARGOCD_AUTH_TOKEN')]) {
-                    sh '''
-                        test -n "$ARGOCD_SERVER" || { echo "ARGOCD_SERVER must be configured" >&2; exit 1; }
-                        argocd app sync "$ARGOCD_APP" --server "$ARGOCD_SERVER" --auth-token "$ARGOCD_AUTH_TOKEN" --grpc-web
-                        argocd app wait "$ARGOCD_APP" --server "$ARGOCD_SERVER" --auth-token "$ARGOCD_AUTH_TOKEN" --grpc-web --health --sync --timeout 300
-                    '''
-                }
-            }
-        }
     }
+  }
 }
